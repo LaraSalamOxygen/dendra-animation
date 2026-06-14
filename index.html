@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dendra: How the Model Works</title>
+<style>
+  html,body{margin:0;min-height:100%;background:#06070a;font-family:Helvetica,Arial,sans-serif;}
+  body{display:flex;align-items:center;justify-content:center;min-height:100vh;}
+  .nn-wrap{width:100%;max-width:1600px;padding:18px;box-sizing:border-box;color:#e7ebf0;}
+  .nn-stage{position:relative;background:#0a0c11;border:0.5px solid rgba(255,255,255,0.10);border-radius:14px;overflow:hidden;max-width:1400px;margin:0 auto;min-height:300px;}
+  #nn-canvas{display:block;margin:0 auto;}
+  .nn-ctrl{display:flex;align-items:center;gap:12px;margin:16px auto 0;max-width:920px;flex-wrap:wrap;}
+  .nn-btn{font:inherit;font-size:15px;font-weight:500;color:#e7ebf0;background:#171b22;border:0.5px solid rgba(255,255,255,0.14);border-radius:9px;padding:9px 16px;cursor:pointer;transition:background .15s,border-color .15s;}
+  .nn-btn:hover{background:#1f242d;border-color:rgba(255,255,255,0.30);}
+  .nn-steps{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;}
+  .nn-dot{font:inherit;font-size:14px;font-weight:500;width:34px;height:34px;border-radius:8px;color:#8893a0;background:#11151b;border:0.5px solid rgba(255,255,255,0.10);cursor:pointer;transition:all .15s;}
+  .nn-dot:hover{color:#e7ebf0;border-color:rgba(255,255,255,0.30);}
+  .nn-dot.on{color:#06070a;background:#e7ebf0;border-color:#e7ebf0;}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
+</style>
+</head>
+<body>
+<div class="nn-wrap">
+  <p class="sr-only">An animated explainer of Dendra, the carbon model: Corvus hands over every tree with a measured height, the question is how to turn a height into a carbon figure; Dendra learns from thousands of real field-measured trees that the Woodland Carbon Code has given a known carbon value; it fits a curve from tree height to carbon stored, which rises and steepens because large trees hold disproportionately more; because species is unknown from the air it blends the species curves using the local woodland mix; and finally it applies that curve to every detected tree to build a carbon figure for each one and a baseline for the whole woodland.</p>
+  <div class="nn-stage"><canvas id="nn-canvas"></canvas></div>
+
+  <div class="nn-ctrl">
+    <button class="nn-btn" id="nn-play">&#9654;&nbsp; Play</button>
+    <button class="nn-btn" id="nn-prev">&#8592;</button>
+    <button class="nn-btn" id="nn-next">&#8594;</button>
+    <div class="nn-steps" id="nn-steps"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var cv=document.getElementById('nn-canvas'),ctx=cv.getContext('2d');
+  var W=900,H=470,dpr=Math.min(window.devicePixelRatio||1,2);
+  function resize(){
+    var availW=cv.parentElement.clientWidth; if(!availW||availW<2) availW=Math.min(1400,(window.innerWidth||1400)-32); if(!availW||availW<2) availW=W;
+    var dispW=availW,dispH=dispW*H/W,maxH=(window.innerHeight||900)-120;
+    if(maxH>240&&dispH>maxH){dispH=maxH;dispW=dispH*W/H;}
+    cv.style.width=dispW+'px';cv.style.height=dispH+'px';
+    cv.width=Math.max(1,Math.round(dispW*dpr));cv.height=Math.max(1,Math.round(dispH*dpr));
+    var sc=cv.width/W;ctx.setTransform(sc,0,0,sc,0,0);
+  }
+  window.addEventListener('resize',resize);
+  window.addEventListener('load',resize);
+
+  // ---------- palette ----------
+  var C_NEUTRAL=[150,166,190], C_GREEN=[43,210,128], C_DARK=[26,86,64], C_GROUND=[150,160,172], C_DIM=[120,132,148], C_TEXT=[226,231,238];
+  var C_LOW=[14,44,36], C_HIGH=[70,240,150]; // carbon gradient endpoints (dark -> bright)
+  function rgba(c,a){return 'rgba('+c[0]+','+c[1]+','+c[2]+','+a+')';}
+  function rr(){return Math.random();}
+  function lerp(a,b,t){return a+(b-a)*t;}
+  function clamp(v,lo,hi){return v<lo?lo:v>hi?hi:v;}
+  function clamp01(x){return x<0?0:x>1?1:x;}
+  function ease(t){t=clamp01(t);return 1-Math.pow(1-t,3);}
+  function mix(a,b,t){return [lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];}
+
+  var GROUND_Y=392;
+
+  // ---------- a tree, built once (dots are offsets UP from the base) ----------
+  function makeTree(pxH){
+    var crownR=clamp(pxH*0.21,13,42), crownUp=pxH*0.74, dots=[];
+    var nC=Math.round(20+pxH*0.18);
+    for(var i=0;i<nC;i++){var ang=rr()*6.283,rad=Math.pow(rr(),0.55)*crownR;
+      dots.push({ux:Math.cos(ang)*rad,uy:crownUp+Math.sin(ang)*rad*0.92});}
+    var nT=Math.round(4+pxH*0.03);
+    for(var j=0;j<nT;j++){dots.push({ux:(rr()-0.5)*6,uy:8+rr()*(crownUp-crownR*0.7-8)});}
+    return {pxH:pxH,crownR:crownR,crownUp:crownUp,topUp:crownUp+crownR,dots:dots};
+  }
+  function drawTree(tr,cx,baseY,col,a,rad){
+    ctx.save();ctx.globalAlpha=a;
+    ctx.strokeStyle=rgba(col,0.55);ctx.lineWidth=1.4;
+    ctx.beginPath();ctx.moveTo(cx,baseY);ctx.lineTo(cx,baseY-tr.crownUp*0.7);ctx.stroke();
+    ctx.fillStyle=rgba(col,0.72);
+    tr.dots.forEach(function(d){ctx.beginPath();ctx.arc(cx+d.ux,baseY-d.uy,rad||1.7,0,6.283);ctx.fill();});
+    ctx.restore();
+  }
+
+  // pre-built trees
+  var tIntro=makeTree(150);
+  var tMeas=[makeTree(78),makeTree(96),makeTree(70)];
+  var WOOD=[]; (function(){var n=15,x0=110,x1=792;
+    for(var i=0;i<n;i++){var h=46+Math.pow(rr(),0.8)*150;
+      WOOD.push({tr:makeTree(h),cx:x0+(x1-x0)*(i/(n-1))+(rr()-0.5)*16,h:h});}})();
+  var Hmax=0,Hmin=1e9; WOOD.forEach(function(w){if(w.h>Hmax)Hmax=w.h;if(w.h<Hmin)Hmin=w.h;});
+
+  // ---------- the height -> carbon chart ----------
+  var PX={x0:212,x1:690,yB:344,yT:138};
+  function hx(h){return PX.x0+h*(PX.x1-PX.x0);}            // h normalised 0..1
+  function cy(c){return PX.yB-clamp01(c)*(PX.yB-PX.yT);}    // c normalised 0..1
+  function carb(h,exp,scl){return clamp01(Math.pow(h,exp||1.7)*(scl||1));}
+  var SPEC=[{exp:1.5,scl:1.0},{exp:1.85,scl:0.86},{exp:1.62,scl:1.0},{exp:2.05,scl:0.74}];
+  function blend(h){var s=0;for(var i=0;i<SPEC.length;i++)s+=carb(h,SPEC[i].exp,SPEC[i].scl);return s/SPEC.length;}
+  // scatter, built once around the blended curve
+  var SCAT=[]; (function(){for(var i=0;i<88;i++){var h=0.08+Math.pow(rr(),0.85)*0.9;
+    var noise=((rr()+rr())-1)*0.20*(0.35+h); // triangular spread, wider for taller trees
+    var c=blend(h)+noise;SCAT.push({h:h,c:clamp01(c)});}})();
+
+  function axes(a){ctx.save();ctx.globalAlpha=a;
+    ctx.strokeStyle=rgba(C_DIM,0.55);ctx.lineWidth=1.2;
+    ctx.beginPath();ctx.moveTo(PX.x0,PX.yT-8);ctx.lineTo(PX.x0,PX.yB);ctx.lineTo(PX.x1+10,PX.yB);ctx.stroke();
+    // arrow heads
+    ctx.beginPath();ctx.moveTo(PX.x0,PX.yT-8);ctx.lineTo(PX.x0-4,PX.yT-2);ctx.moveTo(PX.x0,PX.yT-8);ctx.lineTo(PX.x0+4,PX.yT-2);
+    ctx.moveTo(PX.x1+10,PX.yB);ctx.lineTo(PX.x1+4,PX.yB-4);ctx.moveTo(PX.x1+10,PX.yB);ctx.lineTo(PX.x1+4,PX.yB+4);ctx.stroke();
+    ctx.fillStyle=rgba(C_DIM,0.95);ctx.font='12px Helvetica,Arial';
+    ctx.textAlign='center';ctx.fillText('tree height',(PX.x0+PX.x1)/2,PX.yB+22);
+    ctx.save();ctx.translate(PX.x0-22,(PX.yT+PX.yB)/2);ctx.rotate(-Math.PI/2);ctx.fillText('carbon stored',0,0);ctx.restore();
+    ctx.restore();}
+  function drawCurve(fn,col,a,lw,dash){ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=rgba(col,0.95);ctx.lineWidth=lw||2.2;
+    if(dash)ctx.setLineDash(dash);ctx.beginPath();
+    for(var i=0;i<=80;i++){var h=i/80,x=hx(h),y=cy(fn(h));if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+    ctx.stroke();ctx.setLineDash([]);ctx.restore();}
+  function partialCurve(fn,col,a,lw,upto){ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=rgba(col,0.95);ctx.lineWidth=lw||2.4;
+    ctx.beginPath();var n=Math.max(1,Math.round(80*upto));
+    for(var i=0;i<=n;i++){var h=i/80,x=hx(h),y=cy(fn(h));if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+    ctx.stroke();ctx.restore();}
+
+  // ---------- captions / labels ----------
+  var caps=[
+    "from Corvus we get every tree in 3D \u2014 now we turn height into carbon stored",
+    "Dendra learns from thousands of real measured trees, each given a carbon value by the Woodland Carbon Code",
+    "Dendra fits the curve from tree height to carbon stored",
+    "apply that curve to every detected tree \u2014 a carbon figure for each, and a baseline for the whole woodland"
+  ];
+  var NB=caps.length;
+
+  // ---------- state ----------
+  var beat=1, aIn=0, playing=false, beatStart=0, last=0, DUR=6200;
+  function prog(d){return clamp01((performance.now()-beatStart)/d);}
+  function setBeat(n){n=((n-1+NB)%NB)+1;beat=n;aIn=0;beatStart=performance.now();
+    var dots=document.querySelectorAll('.nn-dot');for(var i=0;i<dots.length;i++)dots[i].classList.toggle('on',(i+1)===n);}
+
+  // ---------- primitives ----------
+  function rrect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
+  function ground(a){ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=rgba(C_GROUND,0.26);ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(70,GROUND_Y+8);ctx.lineTo(830,GROUND_Y+8);ctx.stroke();ctx.restore();}
+  function caption(a,txt){ctx.save();ctx.globalAlpha=a*0.9;ctx.fillStyle='#8893a0';ctx.font='13px Helvetica,Arial';ctx.textAlign='center';ctx.fillText(txt,W/2,452);ctx.restore();}
+  function arrow(x1,y1,x2,y2,col,a,lw){ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=rgba(col,0.85);ctx.lineWidth=lw||1.6;
+    ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();var ang=Math.atan2(y2-y1,x2-x1),h=7;
+    ctx.beginPath();ctx.moveTo(x2,y2);ctx.lineTo(x2-h*Math.cos(ang-0.5),y2-h*Math.sin(ang-0.5));ctx.moveTo(x2,y2);ctx.lineTo(x2-h*Math.cos(ang+0.5),y2-h*Math.sin(ang+0.5));ctx.stroke();ctx.restore();}
+  function pulse(x1,y1,x2,y2,col,a){var t=(performance.now()/900)%1;ctx.save();ctx.globalAlpha=a*(1-Math.abs(t-0.5)*1.6);
+    ctx.fillStyle=rgba(col,0.95);ctx.beginPath();ctx.arc(lerp(x1,x2,t),lerp(y1,y2,t),2.6,0,6.283);ctx.fill();ctx.restore();}
+  function label(txt,x,y,col,sz,align,wt){ctx.save();ctx.globalAlpha=1;ctx.fillStyle=rgba(col,0.95);
+    ctx.font=(wt?wt+' ':'')+(sz||13)+'px Helvetica,Arial';ctx.textAlign=align||'center';ctx.fillText(txt,x,y);ctx.restore();}
+  function tag(txt,x,y,col){ctx.save();ctx.font='11px Helvetica,Arial';var w=ctx.measureText(txt).width+14;
+    ctx.fillStyle=rgba(col,0.10);ctx.strokeStyle=rgba(col,0.55);ctx.lineWidth=1;rrect(x-w/2,y-9,w,18,5);ctx.fill();ctx.stroke();
+    ctx.fillStyle=rgba(col,0.95);ctx.textAlign='center';ctx.fillText(txt,x,y+4);ctx.restore();}
+
+  // ---------- beats ----------
+  function bIntro(a){ground(a);
+    drawTree(tIntro,250,GROUND_Y,C_GREEN,a,1.9);
+    // height dimension line to the left of the tree
+    var dx=250-tIntro.crownR-30, yT=GROUND_Y-tIntro.topUp, yB=GROUND_Y;
+    ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=rgba(C_TEXT,0.75);ctx.lineWidth=1.2;ctx.setLineDash([3,4]);
+    ctx.beginPath();ctx.moveTo(dx,yB);ctx.lineTo(dx,yT);ctx.stroke();ctx.setLineDash([]);
+    ctx.beginPath();ctx.moveTo(dx-5,yT);ctx.lineTo(dx+5,yT);ctx.moveTo(dx-5,yB);ctx.lineTo(dx+5,yB);ctx.stroke();ctx.restore();
+    label('height',dx-30,(yT+yB)/2,C_TEXT,13,'center');
+    label('Every detected tree carries a height',250,118,C_NEUTRAL,14,'center','600');
+    // dendra box + question
+    arrow(330,270,452,270,C_NEUTRAL,a,1.8);pulse(330,270,452,270,C_GREEN,a);
+    ctx.save();ctx.globalAlpha=a;ctx.fillStyle=rgba(C_GREEN,0.10);ctx.strokeStyle=rgba(C_GREEN,0.8);ctx.lineWidth=1.6;rrect(456,242,128,56,11);ctx.fill();ctx.stroke();ctx.restore();
+    label('Dendra',520,276,C_TEXT,16,'center','600');
+    arrow(588,270,664,270,C_NEUTRAL,a,1.8);
+    label('? t CO\u2082e',724,266,C_GREEN,22,'center','600');
+    label('how much carbon?',724,300,C_DIM,13,'center');
+    caption(a,caps[0]);}
+
+  function bTrain(a){
+    label('Thousands of real, field-measured trees',196,108,C_NEUTRAL,14,'center','600');
+    // three measured trees
+    var xs=[120,205,290],bY=300;
+    for(var i=0;i<tMeas.length;i++){drawTree(tMeas[i],xs[i],bY,C_NEUTRAL,a,1.6);}
+    tag('height, width, stems',205,326,C_NEUTRAL);
+    // WCC box
+    ctx.save();ctx.globalAlpha=a;ctx.fillStyle=rgba(C_TEXT,0.05);ctx.strokeStyle=rgba(C_TEXT,0.5);ctx.lineWidth=1.4;rrect(396,196,150,72,11);ctx.fill();ctx.stroke();ctx.restore();
+    label('Woodland',471,228,C_TEXT,14,'center','600');label('Carbon Code',471,248,C_TEXT,14,'center','600');
+    arrow(330,232,392,232,C_NEUTRAL,a,1.8);pulse(330,232,392,232,C_NEUTRAL,a);
+    arrow(550,232,628,232,C_GREEN,a,1.8);pulse(550,232,628,232,C_GREEN,a);
+    label('A known carbon value for each',700,108,C_GREEN,14,'center','600');
+    // carbon outputs
+    tag('0.18 t CO\u2082e',706,196,C_GREEN);tag('0.46 t CO\u2082e',706,232,C_GREEN);tag('0.91 t CO\u2082e',706,268,C_GREEN);
+    label("height + carbon together \u2014 this is Dendra's training data",413,366,C_TEXT,13,'center');
+    caption(a,caps[1]);}
+
+  function bCurve(a){
+    label('Height predicts carbon',W/2,108,C_NEUTRAL,14,'center','600');
+    axes(a);
+    var p=prog(3400),fade=clamp01(p/0.55),draw=ease(clamp01((p-0.45)/0.55));
+    // scatter
+    ctx.save();ctx.globalAlpha=a*fade;ctx.fillStyle=rgba(C_NEUTRAL,0.55);
+    SCAT.forEach(function(s){ctx.beginPath();ctx.arc(hx(s.h),cy(s.c),2.1,0,6.283);ctx.fill();});ctx.restore();
+    // fitted curve growing in
+    if(draw>0)partialCurve(blend,C_GREEN,a,2.6,draw);
+    if(draw>0.96){
+      // annotation in the open space to the lower-right of the curve, with a leader
+      ctx.save();ctx.globalAlpha=a*0.7;ctx.strokeStyle=rgba(C_GREEN,0.6);ctx.lineWidth=1;
+      ctx.beginPath();ctx.moveTo(hx(0.86),cy(blend(0.86))+4);ctx.lineTo(628,250);ctx.stroke();ctx.restore();
+      label('big trees hold',636,247,C_GREEN,12,'left');
+      label('disproportionately more',636,263,C_GREEN,12,'left');
+    }
+    caption(a,caps[2]);}
+
+  function bResult(a){ground(a);
+    label('Every tree, its own carbon figure',W/2,108,C_NEUTRAL,14,'center','600');
+    var p=ease(prog(2600));
+    for(var i=0;i<WOOD.length;i++){var w=WOOD[i],t=clamp01(p*WOOD.length-i);if(t<=0)continue;
+      var ct=clamp01((w.h-Hmin)/(Hmax-Hmin));var col=mix(C_LOW,C_HIGH,ct);
+      drawTree(w.tr,w.cx,GROUND_Y,col,a*t,1.8);}
+    // carbon gradient legend
+    var lx=W/2-90,ly=430,lw=180,lh=9;
+    ctx.save();ctx.globalAlpha=a;var g=ctx.createLinearGradient(lx,0,lx+lw,0);
+    g.addColorStop(0,rgba(C_LOW,0.95));g.addColorStop(1,rgba(C_HIGH,0.95));
+    ctx.fillStyle=g;rrect(lx,ly,lw,lh,4);ctx.fill();ctx.restore();
+    label('less carbon',lx-6,ly+9,C_DIM,11,'right');label('more carbon',lx+lw+6,ly+9,C_DIM,11,'left');
+    caption(a,caps[3]);}
+
+  // ---------- frame ----------
+  function frame(now){var dt=now-(last||now);last=now;if(!cv.width||cv.width<2)resize();if(aIn<1)aIn=Math.min(1,aIn+dt/520);
+    var anim={3:3400,4:2600};var md=anim[beat]?prog(anim[beat])>=1:true;
+    if(playing&&aIn>=1&&md&&now-beatStart>DUR)setBeat(beat+1);
+    var sc=cv.width/W;ctx.setTransform(sc,0,0,sc,0,0);ctx.clearRect(0,0,W,H);
+    var a=ease(aIn),dy=(1-a)*12;ctx.save();ctx.translate(0,dy);
+    if(beat===1)bIntro(a);else if(beat===2)bTrain(a);else if(beat===3)bCurve(a);else if(beat===4)bResult(a);
+    ctx.restore();requestAnimationFrame(frame);}
+
+  // ---------- controls ----------
+  var stepsEl=document.getElementById('nn-steps');
+  for(var i=1;i<=NB;i++){(function(n){var b=document.createElement('button');b.className='nn-dot';b.textContent=n;b.dataset.b=n;
+    b.addEventListener('click',function(){playing=false;setPlayLabel();setBeat(n);});stepsEl.appendChild(b);})(i);}
+  var playBtn=document.getElementById('nn-play');
+  function setPlayLabel(){playBtn.innerHTML=playing?'&#10073;&#10073;&nbsp; Pause':'&#9654;&nbsp; Play';}
+  playBtn.addEventListener('click',function(){playing=!playing;if(playing)beatStart=performance.now();setPlayLabel();});
+  document.getElementById('nn-prev').addEventListener('click',function(){playing=false;setPlayLabel();setBeat(beat-1);});
+  document.getElementById('nn-next').addEventListener('click',function(){playing=false;setPlayLabel();setBeat(beat+1);});
+
+  resize();setBeat(1);requestAnimationFrame(frame);setTimeout(resize,60);setTimeout(resize,300);
+})();
+</script>
+</body>
+</html>
